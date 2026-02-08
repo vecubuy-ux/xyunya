@@ -1,0 +1,1729 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Galaxy Survivor</title>
+    <script src="https://yandex.net/games/sdk/v2"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+        
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #0a0a0f;
+            font-family: 'Arial', sans-serif;
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+        }
+        
+        #gameCanvas {
+            border: 2px solid #00ffff;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.3);
+            cursor: default;
+            display: block;
+            max-width: 100vw;
+            max-height: 100vh;
+            width: auto;
+            height: auto;
+        }
+        
+        #gameCanvas.mouse-down {
+            cursor: none;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas" width="540" height="960"></canvas>
+    
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        // --- ИНИЦИАЛИЗАЦИЯ ЯНДЕКС SDK ---
+        let sdk;
+        let sdkReady = false;
+        
+        function initSDK() {
+            // Проверяем доступность YaGames
+            if (typeof YaGames === 'undefined') {
+                console.warn('YaGames SDK не загружен, игра работает без рекламы');
+                sdkReady = false;
+                return;
+            }
+            
+            YaGames.init().then(_sdk => {
+                sdk = _sdk;
+                sdkReady = true;
+                console.log('Яндекс SDK инициализирован');
+            }).catch(err => {
+                console.error('Ошибка инициализации SDK:', err);
+                sdkReady = false;
+            });
+        }
+        
+        // Функция показа полноэкранной рекламы
+        function showFullscreenAd() {
+            if (!sdkReady || !sdk) {
+                console.log('SDK не готов, реклама пропущена');
+                return;
+            }
+            
+            sdk.adv.showFullscreenAdv({
+                callbacks: {
+                    onOpen: () => {
+                        console.log('Реклама открыта');
+                    },
+                    onClose: (wasShown) => {
+                        console.log('Реклама закрыта, показана:', wasShown);
+                    },
+                    onError: (error) => {
+                        console.error('Ошибка показа рекламы:', error);
+                    }
+                }
+            });
+        }
+        
+        // Вызываем инициализацию SDK
+        initSDK();
+        
+        // Константы
+        const WIDTH = 540;
+        const HEIGHT = 960;
+        const FPS = 60;
+        
+        // Функция адаптивного масштабирования canvas
+        function resizeCanvas() {
+            const windowWidth = window.innerWidth;
+            const windowHeight = window.innerHeight;
+            
+            // Соотношение сторон игры
+            const gameRatio = WIDTH / HEIGHT;
+            const windowRatio = windowWidth / windowHeight;
+            
+            let scale;
+            if (windowRatio > gameRatio) {
+                // Окно шире, масштабируем по высоте
+                scale = windowHeight / HEIGHT;
+            } else {
+                // Окно выше, масштабируем по ширине
+                scale = windowWidth / WIDTH;
+            }
+            
+            // Ограничиваем масштаб чтобы не было слишком большим
+            scale = Math.min(scale, 1.5);
+            
+            canvas.style.width = WIDTH * scale + 'px';
+            canvas.style.height = HEIGHT * scale + 'px';
+        }
+        
+        // Вызываем при загрузке и при изменении размера окна
+        resizeCanvas();
+        window.addEventListener('resize', resizeCanvas);
+        window.addEventListener('orientationchange', resizeCanvas);
+        
+        // Цвета
+        const COLORS = {
+            WHITE: '#ffffff',
+            RED: '#ff3c3c',
+            GREEN: '#3cff3c',
+            BLUE: '#3c78ff',
+            YELLOW: '#ffff00',
+            ORANGE: '#ff8c00',
+            PURPLE: '#c832ff',
+            CYAN: '#00ffff',
+            BLACK: '#0a0a0f',
+            GOLD: '#ffd700',
+            MAGENTA: '#ff00ff',
+            LIME: '#32ff32'
+        };
+        
+        // Игровые переменные
+        let gameState = 'MENU'; // MENU, PLAYING, UPGRADE, PAUSED, GAMEOVER
+        let player, enemies, bullets, enemyBullets, exps, particles, boss;
+        let shake = 0;
+        let stars = [];
+        let upgradeOptions = [];
+        let mouseX = WIDTH / 2;
+        let mouseY = HEIGHT / 2;
+        let lastTime = performance.now();
+        let bossSpawnedAtLevel = 0;
+        let pauseButtonRect = { x: WIDTH - 60, y: 10, w: 50, h: 50 };
+        let continueButtonRect, menuButtonRect;
+        let lastEnemySpawn = 0; // Таймер последнего спавна врага
+        let isMouseDown = false; // Зажата ли мышь
+        
+        // Генерация звёзд для фона
+        function generateStars() {
+            stars = [];
+            for (let i = 0; i < 150; i++) {
+                stars.push({
+                    x: Math.random() * WIDTH,
+                    y: Math.random() * HEIGHT,
+                    size: Math.random() < 0.7 ? 1 : 2,
+                    brightness: 150 + Math.random() * 105
+                });
+            }
+        }
+        
+        // Утилиты
+        function roundRect(ctx, x, y, width, height, radius) {
+            ctx.beginPath();
+            ctx.moveTo(x + radius, y);
+            ctx.lineTo(x + width - radius, y);
+            ctx.quadraticCurveTo(x + width, y, x + width, y + radius);
+            ctx.lineTo(x + width, y + height - radius);
+            ctx.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+            ctx.lineTo(x + radius, y + height);
+            ctx.quadraticCurveTo(x, y + height, x, y + height - radius);
+            ctx.lineTo(x, y + radius);
+            ctx.quadraticCurveTo(x, y, x + radius, y);
+            ctx.closePath();
+        }
+        
+        // Класс игрока
+        class Player {
+            constructor() {
+                this.x = WIDTH / 2;
+                this.y = HEIGHT - 200;
+                this.width = 50; // Золотая середина (было 70, потом 35, теперь 50)
+                this.height = 40; // Золотая середина (было 55, потом 27.5, теперь 40)
+                this.speed = 300;
+                this.hp = 10;
+                this.maxHp = 10;
+                this.level = 1;
+                this.exp = 0;
+                this.expToNext = 12;
+                this.damage = 1;
+                this.shootInterval = 450;
+                this.lastShoot = 0;
+                this.bulletCount = 1;
+                this.shieldActive = false;
+                this.isSmall = false;
+                this.weaponType = 'normal'; // normal, shotgun, minigun, laser
+                this.magnetRange = 300;
+                this.critChance = 0.05;
+                this.critMultiplier = 2.0;
+                this.burstCount = 0;
+            }
+            
+            update(dt) {
+                // Движение к курсору ТОЛЬКО если мышь зажата
+                if (isMouseDown) {
+                    this.x += (mouseX - this.x) * 0.18;
+                    this.y += (mouseY - this.y) * 0.18;
+                }
+                
+                // Ограничения
+                this.x = Math.max(this.width / 2, Math.min(WIDTH - this.width / 2, this.x));
+                this.y = Math.max(this.height / 2, Math.min(HEIGHT - this.height / 2, this.y));
+            }
+            
+            shoot(now) {
+                if (now - this.lastShoot < this.shootInterval) return;
+                
+                const crit = Math.random() < this.critChance;
+                const dmg = crit ? Math.floor(this.damage * this.critMultiplier) : this.damage;
+                
+                if (this.weaponType === 'normal') {
+                    this.lastShoot = now;
+                    if (this.bulletCount === 1) {
+                        bullets.push(new Bullet(this.x, this.y - this.height / 2, 0, dmg, crit, false));
+                    } else if (this.bulletCount === 2) {
+                        bullets.push(new Bullet(this.x - 20, this.y - this.height / 2, 0, dmg, crit, false));
+                        bullets.push(new Bullet(this.x + 20, this.y - this.height / 2, 0, dmg, crit, false));
+                    } else {
+                        // 3 снаряда: центр прямо, левый и правый под небольшим углом
+                        bullets.push(new Bullet(this.x, this.y - this.height / 2, 0, dmg, crit, false));
+                        bullets.push(new Bullet(this.x - 20, this.y - this.height / 2, -15, dmg, crit, false));
+                        bullets.push(new Bullet(this.x + 20, this.y - this.height / 2, 15, dmg, crit, false));
+                    }
+                } else if (this.weaponType === 'shotgun') {
+                    this.lastShoot = now + 1000;
+                    // 7 пуль веером от -30° до +30° (каждые 10°)
+                    for (let a = -30; a <= 30; a += 10) {
+                        bullets.push(new Bullet(this.x, this.y - this.height / 2, a, dmg, crit, false));
+                    }
+                } else if (this.weaponType === 'minigun') {
+                    if (now - this.lastShoot > 80) {
+                        bullets.push(new Bullet(this.x, this.y - this.height / 2, 0, dmg, crit, false));
+                        this.burstCount++;
+                        this.lastShoot = now;
+                        if (this.burstCount >= 7) {
+                            this.burstCount = 0;
+                            this.lastShoot = now + 1500;
+                        }
+                    }
+                } else if (this.weaponType === 'laser') {
+                    this.lastShoot = now;
+                    bullets.push(new Bullet(this.x, this.y - this.height / 2, 0, dmg, crit, true));
+                }
+            }
+            
+            shrink() {
+                if (!this.isSmall) {
+                    this.isSmall = true;
+                    this.width *= 0.8;
+                    this.height *= 0.8;
+                }
+            }
+            
+            draw() {
+                const scale = this.isSmall ? 0.8 : 1;
+                const w = 50 * scale; // Обновленный размер
+                const h = 40 * scale; // Обновленный размер
+                
+                // Корпус корабля (треугольник)
+                ctx.fillStyle = COLORS.GREEN;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - h / 2);
+                ctx.lineTo(this.x + w / 2, this.y + h / 2);
+                ctx.lineTo(this.x - w / 2, this.y + h / 2);
+                ctx.closePath();
+                ctx.fill();
+                
+                // Кабина
+                ctx.fillStyle = COLORS.CYAN;
+                roundRect(ctx, this.x - 7 * scale, this.y, 14 * scale, 8 * scale, 4);
+                ctx.fill();
+                
+                // Щит
+                if (this.shieldActive) {
+                    ctx.strokeStyle = COLORS.CYAN;
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, w * 0.8, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+            }
+        }
+        
+        // Класс врага
+        class Enemy {
+            constructor(level) {
+                this.size = 35 + Math.random() * 18; // Золотая середина (было 45-65, потом 30-43, теперь 35-53)
+                this.x = Math.random() * (WIDTH - this.size) + this.size / 2;
+                this.y = -this.size;
+                this.hp = 1 + Math.floor(level / 5);
+                this.maxHp = this.hp;
+                this.speed = 150 + level * 5;
+                this.color = [COLORS.RED, COLORS.ORANGE, COLORS.PURPLE][Math.floor(Math.random() * 3)];
+                this.lastShoot = performance.now() + Math.random() * 1500;
+            }
+            
+            update(dt, now) {
+                this.y += this.speed * dt;
+                
+                if (now - this.lastShoot > 3000) {
+                    enemyBullets.push(new EnemyBullet(this.x, this.y + this.size / 2, 90, 280));
+                    this.lastShoot = now;
+                }
+                
+                return this.y - this.size / 2 > HEIGHT;
+            }
+            
+            draw() {
+                ctx.fillStyle = this.color;
+                roundRect(ctx, this.x - this.size / 2, this.y - this.size / 2, this.size, this.size, 12);
+                ctx.fill();
+                
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+                ctx.lineWidth = 2;
+                roundRect(ctx, this.x - this.size / 2, this.y - this.size / 2, this.size, this.size, 12);
+                ctx.stroke();
+                
+                // HP bar
+                if (this.hp < this.maxHp) {
+                    ctx.fillStyle = 'rgba(40, 40, 40, 0.8)';
+                    ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2 - 10, this.size, 5);
+                    ctx.fillStyle = COLORS.RED;
+                    ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2 - 10, (this.hp / this.maxHp) * this.size, 5);
+                }
+            }
+        }
+        
+        // Класс пули игрока
+        class Bullet {
+            constructor(x, y, angle, damage, crit, isLaser) {
+                this.x = x;
+                this.y = y;
+                this.angle = angle;
+                this.damage = damage;
+                this.crit = crit;
+                this.isLaser = isLaser;
+                this.pierceCount = 0;
+                
+                if (isLaser) {
+                    this.width = 8;
+                    this.height = 60;
+                    this.speed = 1000;
+                } else {
+                    this.width = 10;
+                    this.height = 25;
+                    this.speed = 900;
+                }
+                
+                const rad = (angle * Math.PI) / 180;
+                this.vx = Math.sin(rad) * this.speed;
+                this.vy = -Math.cos(rad) * this.speed;
+            }
+            
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                
+                return this.y < -50 || this.y > HEIGHT + 50 || this.x < -50 || this.x > WIDTH + 50;
+            }
+            
+            draw() {
+                if (this.isLaser) {
+                    ctx.fillStyle = this.crit ? COLORS.GOLD : COLORS.CYAN;
+                    ctx.fillRect(this.x - this.width / 2, this.y - this.height / 2, this.width, this.height);
+                    ctx.fillStyle = COLORS.WHITE;
+                    ctx.fillRect(this.x - this.width / 4, this.y - this.height / 2, this.width / 2, this.height);
+                } else {
+                    ctx.fillStyle = this.crit ? COLORS.GOLD : COLORS.YELLOW;
+                    ctx.fillRect(this.x - this.width / 2, this.y - this.height / 2, this.width, this.height);
+                }
+            }
+        }
+        
+        // Класс пули врага
+        class EnemyBullet {
+            constructor(x, y, angle, speed = 300) {
+                this.x = x;
+                this.y = y;
+                this.size = 14;
+                this.speed = speed;
+                
+                const rad = (angle * Math.PI) / 180;
+                this.vx = Math.cos(rad) * speed;
+                this.vy = Math.sin(rad) * speed;
+            }
+            
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                
+                return this.y > HEIGHT + 100 || this.x < -100 || this.x > WIDTH + 100;
+            }
+            
+            draw() {
+                ctx.fillStyle = COLORS.RED;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size / 2, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.fillStyle = COLORS.WHITE;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.size / 4, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        
+        // Класс опыта
+        class ExpOrb {
+            constructor(x, y, level) {
+                this.x = x;
+                this.y = y;
+                
+                const isGreen = level >= 5;
+                let val = isGreen ? 3 * Math.min(Math.floor(level / 5), 10) : 1;
+                
+                if (level >= 10) {
+                    const tier = Math.floor((level - 10) / 5);
+                    const multiplier = 2 + tier;
+                    val *= multiplier;
+                }
+                
+                if (level % 5 === 0) val *= 3;
+                
+                if (level >= 25) val *= 4;
+                else if (level >= 15) val *= 3;
+                else if (level >= 10) val *= 2;
+                
+                this.value = Math.floor(val);
+                this.size = level >= 5 ? 18 : 14;
+                this.color = isGreen ? COLORS.LIME : COLORS.BLUE;
+                this.vx = 0;
+                this.vy = 0;
+            }
+            
+            update(dt) {
+                const dx = player.x - this.x;
+                const dy = player.y - this.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                
+                if (dist < player.magnetRange) {
+                    this.vx = (dx / dist) * 750;
+                    this.vy = (dy / dist) * 750;
+                } else {
+                    this.vx *= 0.95;
+                    this.vy *= 0.95;
+                    this.vy += 140;
+                }
+                
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                
+                return this.y > HEIGHT + 50;
+            }
+            
+            draw() {
+                if (this.value > 1) {
+                    // Зеленый ромб
+                    ctx.fillStyle = this.color;
+                    ctx.beginPath();
+                    ctx.moveTo(this.x, this.y - this.size / 2);
+                    ctx.lineTo(this.x + this.size / 2, this.y);
+                    ctx.lineTo(this.x, this.y + this.size / 2);
+                    ctx.lineTo(this.x - this.size / 2, this.y);
+                    ctx.closePath();
+                    ctx.fill();
+                } else {
+                    // Синий круг
+                    ctx.fillStyle = this.color;
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.size / 2, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+        }
+        
+        // Класс частицы
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.size = 3 + Math.random() * 4;
+                this.color = color;
+                this.vx = (Math.random() - 0.5) * 8;
+                this.vy = (Math.random() - 0.5) * 8;
+                this.lifetime = 1;
+            }
+            
+            update(dt) {
+                this.x += this.vx;
+                this.y += this.vy;
+                this.lifetime -= dt * 4;
+                return this.lifetime <= 0;
+            }
+            
+            draw() {
+                ctx.globalAlpha = this.lifetime;
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x, this.y, this.size, this.size);
+                ctx.globalAlpha = 1;
+            }
+        }
+        
+        // Базовый класс босса
+        class BossBase {
+            constructor(level) {
+                this.x = WIDTH / 2;
+                this.y = -100;
+                this.targetY = 180;
+                this.hp = 150 + level * 40;
+                this.maxHp = this.hp;
+                this.lastAttack = 0;
+                this.attackStep = 0;
+                this.moveTimer = 0;
+                this.level = level;
+            }
+            
+            update(dt, now) {
+                if (this.y < this.targetY) {
+                    this.y += 100 * dt;
+                }
+            }
+            
+            drawHpBar() {
+                const barW = 350;
+                ctx.fillStyle = 'rgba(40, 40, 45, 0.8)';
+                roundRect(ctx, WIDTH / 2 - barW / 2, 15, barW, 15, 5);
+                ctx.fill();
+                
+                const fillW = (this.hp / this.maxHp) * barW;
+                ctx.fillStyle = COLORS.RED;
+                roundRect(ctx, WIDTH / 2 - barW / 2, 15, fillW, 15, 5);
+                ctx.fill();
+                
+                ctx.strokeStyle = COLORS.WHITE;
+                ctx.lineWidth = 2;
+                roundRect(ctx, WIDTH / 2 - barW / 2, 15, barW, 15, 5);
+                ctx.stroke();
+            }
+        }
+        
+        // Босс 1 (уровень 5) - Магический куб
+        class Boss1 extends BossBase {
+            draw() {
+                ctx.fillStyle = COLORS.MAGENTA;
+                roundRect(ctx, this.x - 60, this.y - 60, 120, 120, 20);
+                ctx.fill();
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                
+                if (now - this.lastAttack > 950) {
+                    this.attackStep++;
+                    if (this.attackStep % 3 === 0) {
+                        for (let a = 0; a < 360; a += 20) {
+                            enemyBullets.push(new EnemyBullet(this.x, this.y, a, 300));
+                        }
+                    } else {
+                        const angle = Math.atan2(player.y - this.y, player.x - this.x) * 180 / Math.PI;
+                        for (let off of [-20, 0, 20]) {
+                            enemyBullets.push(new EnemyBullet(this.x, this.y, angle + off, 450));
+                        }
+                    }
+                    this.lastAttack = now;
+                }
+            }
+        }
+        
+        // Босс 2 (уровень 10) - Вращающийся страж
+        class Boss2 extends BossBase {
+            constructor(level) {
+                super(level);
+                this.rotation = 0;
+            }
+            
+            draw() {
+                // Центр
+                ctx.fillStyle = COLORS.CYAN;
+                roundRect(ctx, this.x - 25, this.y - 25, 50, 50, 10);
+                ctx.fill();
+                
+                // Вращающиеся спутники
+                for (let i = 0; i < 4; i++) {
+                    const angle = (this.rotation + i * 90) * Math.PI / 180;
+                    const hx = this.x + Math.cos(angle) * 75;
+                    const hy = this.y + Math.sin(angle) * 75;
+                    
+                    ctx.fillStyle = COLORS.PURPLE;
+                    roundRect(ctx, hx - 15, hy - 15, 30, 30, 5);
+                    ctx.fill();
+                }
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                this.rotation += 250 * dt;
+                
+                if (now - this.lastAttack > 250) {
+                    for (let i = 0; i < 6; i++) {
+                        enemyBullets.push(new EnemyBullet(this.x, this.y, this.rotation + i * 60, 400));
+                    }
+                    this.lastAttack = now;
+                }
+            }
+        }
+        
+        // Босс 3 (уровень 15) - Спиральный страж
+        class BossSpiral extends BossBase {
+            constructor(level) {
+                super(level);
+                this.spiralAngle = 0;
+                this.pulse = 0;
+            }
+            
+            draw() {
+                // Центральное ядро с пульсацией
+                const pulseSize = 25 + Math.sin(this.pulse) * 8;
+                ctx.fillStyle = COLORS.PURPLE;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, pulseSize, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.fillStyle = COLORS.WHITE;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, pulseSize * 0.5, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Спиральные орбиты
+                for (let i = 0; i < 6; i++) {
+                    const angle = (this.spiralAngle + i * 60) * Math.PI / 180;
+                    const x = this.x + Math.cos(angle) * 50;
+                    const y = this.y + Math.sin(angle) * 50;
+                    
+                    ctx.fillStyle = COLORS.LIME;
+                    ctx.beginPath();
+                    ctx.arc(x, y, 12, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                this.spiralAngle += dt * 180;
+                this.pulse += dt * 5;
+                
+                // Движение по горизонтали
+                if (this.y >= this.targetY) {
+                    this.x = WIDTH / 2 + Math.sin(now / 500) * 150;
+                }
+                
+                if (now - this.lastAttack > 150) {
+                    const angle = this.spiralAngle % 360;
+                    for (let offset = 0; offset < 360; offset += 45) {
+                        enemyBullets.push(new EnemyBullet(this.x, this.y, angle + offset, 380));
+                    }
+                    this.lastAttack = now;
+                }
+            }
+        }
+        
+        // Босс 4 (уровень 20) - Близнецы
+        class BossTwins extends BossBase {
+            draw() {
+                for (let i of [0, Math.PI]) {
+                    const x = this.x + Math.cos(this.moveTimer + i) * 100;
+                    const y = this.y + Math.sin(this.moveTimer + i) * 60;
+                    
+                    ctx.fillStyle = COLORS.ORANGE;
+                    ctx.beginPath();
+                    ctx.moveTo(x, y - 20);
+                    ctx.lineTo(x + 20, y);
+                    ctx.lineTo(x, y + 20);
+                    ctx.lineTo(x - 20, y);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                this.moveTimer += dt * 3.5;
+                
+                if (now - this.lastAttack > 400) {
+                    for (let i of [0, Math.PI]) {
+                        const x = this.x + Math.cos(this.moveTimer + i) * 100;
+                        const y = this.y + Math.sin(this.moveTimer + i) * 60;
+                        
+                        for (let a of [70, 80, 90, 100, 110]) {
+                            enemyBullets.push(new EnemyBullet(x, y, a, 420));
+                        }
+                    }
+                    this.lastAttack = now;
+                }
+            }
+        }
+        
+        // Босс 5 (уровень 25) - Снайпер
+        class BossSniper extends BossBase {
+            constructor(level) {
+                super(level);
+                this.isCharging = false;
+                this.chargeTime = 0;
+                this.laserWarnings = [];
+            }
+            
+            draw() {
+                // Треугольное тело
+                ctx.strokeStyle = COLORS.CYAN;
+                ctx.lineWidth = 3;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - 40);
+                ctx.lineTo(this.x + 35, this.y + 40);
+                ctx.lineTo(this.x - 35, this.y + 40);
+                ctx.closePath();
+                ctx.stroke();
+                
+                // Прицел
+                ctx.strokeStyle = COLORS.RED;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 15, 0, Math.PI * 2);
+                ctx.stroke();
+                
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - 15);
+                ctx.lineTo(this.x, this.y + 15);
+                ctx.stroke();
+                
+                ctx.beginPath();
+                ctx.moveTo(this.x - 15, this.y);
+                ctx.lineTo(this.x + 15, this.y);
+                ctx.stroke();
+                
+                // Линии предупреждения
+                ctx.strokeStyle = 'rgba(255, 0, 0, 0.6)';
+                for (let warning of this.laserWarnings) {
+                    ctx.beginPath();
+                    ctx.moveTo(warning.startX, warning.startY);
+                    ctx.lineTo(warning.endX, warning.endY);
+                    ctx.stroke();
+                }
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                
+                if (!this.isCharging && now - this.lastAttack > 2000) {
+                    this.isCharging = true;
+                    this.chargeTime = now;
+                    this.laserWarnings.push({
+                        startX: this.x,
+                        startY: this.y,
+                        endX: player.x,
+                        endY: player.y
+                    });
+                }
+                
+                if (this.isCharging && now - this.chargeTime > 800) {
+                    const angle = Math.atan2(player.y - this.y, player.x - this.x) * 180 / Math.PI;
+                    for (let offset of [-8, -4, 0, 4, 8]) {
+                        enemyBullets.push(new EnemyBullet(this.x, this.y, angle + offset, 600));
+                    }
+                    this.isCharging = false;
+                    this.lastAttack = now;
+                    this.laserWarnings = [];
+                }
+            }
+        }
+        
+        // Босс 6 (уровень 30) - Стена
+        class BossWall extends BossBase {
+            constructor(level) {
+                super(level);
+                this.targetY = 120;
+            }
+            
+            draw() {
+                // Большая горизонтальная стена
+                ctx.fillStyle = COLORS.PURPLE;
+                ctx.fillRect(this.x - 200, this.y - 30, 400, 60);
+                
+                // Сегменты
+                for (let i = -3; i <= 3; i++) {
+                    ctx.fillStyle = i % 2 === 0 ? COLORS.ORANGE : COLORS.RED;
+                    ctx.fillRect(this.x - 200 + i * 57, this.y - 30, 57, 60);
+                }
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                
+                if (now - this.lastAttack > 200) {
+                    for (let i = -3; i <= 3; i++) {
+                        const x = this.x - 200 + i * 57 + 28;
+                        enemyBullets.push(new EnemyBullet(x, this.y + 30, 90, 350));
+                    }
+                    this.lastAttack = now;
+                }
+            }
+        }
+        
+        // Босс 7 (уровень 35) - Щитоносец
+        class BossShield extends BossBase {
+            constructor(level) {
+                super(level);
+                this.shieldActive = true;
+                this.shieldRotation = 0;
+                this.vulnerableTime = 0;
+                this.isVulnerable = false;
+            }
+            
+            draw() {
+                // Центральный кристалл
+                ctx.fillStyle = this.isVulnerable ? COLORS.RED : COLORS.CYAN;
+                ctx.beginPath();
+                ctx.moveTo(this.x, this.y - 40);
+                ctx.lineTo(this.x + 40, this.y);
+                ctx.lineTo(this.x, this.y + 40);
+                ctx.lineTo(this.x - 40, this.y);
+                ctx.closePath();
+                ctx.fill();
+                
+                if (this.isVulnerable) {
+                    ctx.strokeStyle = COLORS.RED;
+                    ctx.lineWidth = 3;
+                    ctx.stroke();
+                }
+                
+                // Щиты
+                if (this.shieldActive && !this.isVulnerable) {
+                    for (let i = 0; i < 4; i++) {
+                        const angle = (this.shieldRotation + i * 90) * Math.PI / 180;
+                        const sx = this.x + Math.cos(angle) * 70;
+                        const sy = this.y + Math.sin(angle) * 70;
+                        
+                        ctx.fillStyle = COLORS.GREEN;
+                        ctx.beginPath();
+                        ctx.moveTo(sx + Math.cos(angle) * 20, sy + Math.sin(angle) * 20);
+                        ctx.lineTo(sx + Math.cos(angle + 1.5) * 15, sy + Math.sin(angle + 1.5) * 15);
+                        ctx.lineTo(sx + Math.cos(angle - 1.5) * 15, sy + Math.sin(angle - 1.5) * 15);
+                        ctx.closePath();
+                        ctx.fill();
+                    }
+                }
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                this.shieldRotation += dt * 150;
+                
+                if (!this.isVulnerable && now - this.vulnerableTime > 5000) {
+                    this.isVulnerable = true;
+                    this.vulnerableTime = now;
+                }
+                
+                if (this.isVulnerable && now - this.vulnerableTime > 2500) {
+                    this.isVulnerable = false;
+                    this.vulnerableTime = now;
+                }
+                
+                if (now - this.lastAttack > 600) {
+                    if (!this.isVulnerable) {
+                        for (let i = 0; i < 4; i++) {
+                            const angle = this.shieldRotation + i * 90;
+                            enemyBullets.push(new EnemyBullet(this.x, this.y, angle, 400));
+                        }
+                    } else {
+                        for (let angle = 0; angle < 360; angle += 30) {
+                            enemyBullets.push(new EnemyBullet(this.x, this.y, angle, 450));
+                        }
+                    }
+                    this.lastAttack = now;
+                }
+            }
+            
+            drawHpBar() {
+                super.drawHpBar();
+                if (this.isVulnerable) {
+                    ctx.fillStyle = COLORS.RED;
+                    ctx.font = 'bold 20px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('УЯЗВИМ!', WIDTH / 2, 40);
+                }
+            }
+        }
+        
+        // Босс 8 (уровень 45) - Телепортер
+        class BossTeleporter extends BossBase {
+            constructor(level) {
+                super(level);
+                this.teleportTimer = 0;
+                this.isTeleporting = false;
+                this.teleportWarning = null;
+                this.attackPattern = 0;
+            }
+            
+            draw() {
+                const alpha = this.isTeleporting ? 0.3 : 1;
+                
+                ctx.globalAlpha = alpha;
+                
+                // Внешние круги с пульсацией
+                const pulse = 60 + Math.sin(this.moveTimer * 5) * 10;
+                for (let i = 0; i < 3; i++) {
+                    const radius = pulse - i * 15;
+                    ctx.strokeStyle = COLORS.MAGENTA;
+                    ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, radius, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+                
+                // Центральное ядро
+                ctx.fillStyle = COLORS.PURPLE;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 25, 0, Math.PI * 2);
+                ctx.fill();
+                
+                ctx.fillStyle = COLORS.WHITE;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 15, 0, Math.PI * 2);
+                ctx.fill();
+                
+                // Вращающиеся треугольники
+                for (let i = 0; i < 3; i++) {
+                    const angle = (this.moveTimer * 100 + i * 120) * Math.PI / 180;
+                    const tx = this.x + Math.cos(angle) * 40;
+                    const ty = this.y + Math.sin(angle) * 40;
+                    
+                    ctx.fillStyle = COLORS.CYAN;
+                    ctx.beginPath();
+                    ctx.moveTo(tx + Math.cos(angle) * 10, ty + Math.sin(angle) * 10);
+                    ctx.lineTo(tx + Math.cos(angle + 2.5) * 10, ty + Math.sin(angle + 2.5) * 10);
+                    ctx.lineTo(tx + Math.cos(angle - 2.5) * 10, ty + Math.sin(angle - 2.5) * 10);
+                    ctx.closePath();
+                    ctx.fill();
+                }
+                
+                ctx.globalAlpha = 1;
+                
+                // Предупреждение о телепорте
+                if (this.teleportWarning) {
+                    ctx.strokeStyle = 'rgba(255, 255, 0, 0.6)';
+                    ctx.lineWidth = 3;
+                    ctx.beginPath();
+                    ctx.arc(this.teleportWarning.x, this.teleportWarning.y, 50, 0, Math.PI * 2);
+                    ctx.stroke();
+                    
+                    ctx.beginPath();
+                    ctx.arc(this.teleportWarning.x, this.teleportWarning.y, 40, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+            }
+            
+            update(dt, now) {
+                super.update(dt, now);
+                this.moveTimer += dt * 2;
+                
+                if (!this.isTeleporting && now - this.teleportTimer > 3000) {
+                    this.isTeleporting = true;
+                    this.teleportTimer = now;
+                    const newX = 100 + Math.random() * (WIDTH - 200);
+                    const newY = 150 + Math.random() * 150;
+                    this.teleportWarning = { x: newX, y: newY };
+                }
+                
+                if (this.isTeleporting && now - this.teleportTimer > 500) {
+                    if (this.teleportWarning) {
+                        this.x = this.teleportWarning.x;
+                        this.y = this.teleportWarning.y;
+                        this.teleportWarning = null;
+                    }
+                    this.isTeleporting = false;
+                    this.attackPattern = (this.attackPattern + 1) % 3;
+                }
+                
+                if (!this.isTeleporting && now - this.lastAttack > 400) {
+                    if (this.attackPattern === 0) {
+                        for (let angle of [0, 90, 180, 270]) {
+                            for (let speed of [350, 450]) {
+                                enemyBullets.push(new EnemyBullet(this.x, this.y, angle, speed));
+                            }
+                        }
+                    } else if (this.attackPattern === 1) {
+                        const angleToPlayer = Math.atan2(player.y - this.y, player.x - this.x) * 180 / Math.PI;
+                        for (let offset = -45; offset <= 45; offset += 15) {
+                            enemyBullets.push(new EnemyBullet(this.x, this.y, angleToPlayer + offset, 420));
+                        }
+                    } else {
+                        for (let i = 0; i < 8; i++) {
+                            const angle = Math.random() * 360;
+                            enemyBullets.push(new EnemyBullet(this.x, this.y, angle, 400));
+                        }
+                    }
+                    this.lastAttack = now;
+                }
+            }
+        }
+        
+        // Босс 9 (уровень 50+) - Ядро
+        class BossCore extends BossBase {
+            constructor(level) {
+                super(level);
+                this.targetY = 200;
+            }
+            
+            draw() {
+                const s = 80 + Math.sin(performance.now() / 150) * 40;
+                
+                ctx.strokeStyle = COLORS.GOLD;
+                ctx.lineWidth = 4;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, s, 0, Math.PI * 2);
+                ctx.stroke();
+                
+                ctx.fillStyle = COLORS.WHITE;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, 30, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            
+            update(dt, now) {
+                if (this.y < this.targetY) {
+                    this.y += 50 * dt;
+                }
+                
+                if (now - this.lastAttack > 40) {
+                    const angle = (now / 3) % 360;
+                    for (let i = 0; i < 8; i++) {
+                        enemyBullets.push(new EnemyBullet(this.x, this.y, angle + i * 45, 500));
+                    }
+                    this.lastAttack = now;
+                }
+            }
+        }
+        
+        // Функция генерации улучшений
+        function getUpgrades() {
+            const pool = [
+                { id: 'speed', name: 'Скорострел', desc: 'Скорость атаки +20%', action: () => { player.shootInterval *= 0.8; } },
+                { id: 'crit_ch', name: 'Зоркий глаз', desc: 'Шанс крита +12%', action: () => { player.critChance += 0.12; } },
+                { id: 'crit_dmg', name: 'Смертельный удар', desc: 'Сила крита +50%', action: () => { player.critMultiplier += 0.5; } },
+                { id: 'mag', name: 'Магнит', desc: 'Радиус сбора +100', action: () => { player.magnetRange += 100; } },
+                { id: 'shield', name: 'Силовое поле', desc: 'Шанс блока урона', action: () => { player.shieldActive = true; } },
+                { id: 'heal', name: 'Ремкомплект', desc: 'Полное лечение', action: () => { player.hp = player.maxHp; } }
+            ];
+            
+            if (player.weaponType !== 'laser') {
+                pool.push({ id: 'dmg', name: 'Тяжелые пули', desc: 'Урон +1', action: () => { player.damage++; } });
+            }
+            
+            if (player.bulletCount < 3) {
+                pool.push({ id: 'bullets', name: 'Оружейник', desc: '+1 Снаряд', action: () => { player.bulletCount++; } });
+            }
+            
+            if (!player.isSmall) {
+                pool.push({ id: 'shrink', name: 'Нано-костюм', desc: 'Размер героя -20%', action: () => { player.shrink(); } });
+            }
+            
+            const options = [];
+            const poolCopy = [...pool];
+            
+            for (let i = 0; i < 3; i++) {
+                if (poolCopy.length > 0) {
+                    const idx = Math.floor(Math.random() * poolCopy.length);
+                    options.push(poolCopy.splice(idx, 1)[0]);
+                }
+            }
+            
+            // 20% шанс на новое оружие
+            if (Math.random() < 0.20) {
+                const weapons = [
+                    { id: 'shotgun', name: 'ДРОБОВИК', desc: '7 пуль веером (КД 1с)', action: () => { player.weaponType = 'shotgun'; player.shootInterval = 100; } },
+                    { id: 'minigun', name: 'ПУЛЕМЕТ', desc: 'Очередь 7 пуль (КД 1.5с)', action: () => { player.weaponType = 'minigun'; player.shootInterval = 100; } },
+                    { id: 'laser', name: 'ЛАЗЕР', desc: 'Пробивает 2 врагов насквозь', action: () => { player.weaponType = 'laser'; player.shootInterval = 100; } }
+                ];
+                const weapon = weapons[Math.floor(Math.random() * weapons.length)];
+                options.unshift(weapon);
+            }
+            
+            return options;
+        }
+        
+        // Сброс игры
+        function resetGame() {
+            player = new Player();
+            enemies = [];
+            bullets = [];
+            enemyBullets = [];
+            exps = [];
+            particles = [];
+            boss = null;
+            shake = 0;
+            bossSpawnedAtLevel = 0;
+            lastEnemySpawn = 0;
+        }
+        
+        // Обновление игры
+        function update(dt, now) {
+            try {
+                if (gameState !== 'PLAYING' && gameState !== 'UPGRADE') return;
+            
+            // Игрок всегда обновляется
+            player.update(dt);
+            player.shoot(now);
+            
+            // Враги и их пули НЕ обновляются во время прокачки
+            if (gameState !== 'UPGRADE') {
+                // Обновление врагов
+                enemies = enemies.filter(e => {
+                    const dead = e.update(dt, now);
+                    return !dead;
+                });
+                
+                // Обновление пуль врагов
+                enemyBullets = enemyBullets.filter(b => !b.update(dt));
+                
+                // Обновление босса
+                if (boss) {
+                    boss.update(dt, now);
+                }
+                
+                // Спавн врагов - используем и случайный, и по таймеру
+                if (!boss) {
+                    // Случайный спавн
+                    if (Math.random() < getSpawnChance(player.level) * dt) {
+                        enemies.push(new Enemy(player.level));
+                    }
+                    
+                    // Гарантированный спавн каждые 500мс
+                    if (now - lastEnemySpawn > 500) {
+                        enemies.push(new Enemy(player.level));
+                        lastEnemySpawn = now;
+                    }
+                }
+            }
+            
+            // Пули игрока всегда обновляются
+            bullets = bullets.filter(b => !b.update(dt));
+            
+            // Опыт
+            exps = exps.filter(e => !e.update(dt));
+            
+            // Частицы
+            particles = particles.filter(p => !p.update(dt));
+            
+            // Спавн босса
+            if (player.level % 5 === 0 && bossSpawnedAtLevel !== player.level && !boss) {
+                bossSpawnedAtLevel = player.level;
+                const lvl = player.level;
+                
+                if (lvl === 5) boss = new Boss1(lvl);
+                else if (lvl === 10) boss = new Boss2(lvl);
+                else if (lvl === 15) boss = new BossSpiral(lvl);
+                else if (lvl === 20) boss = new BossTwins(lvl);
+                else if (lvl === 25) boss = new BossSniper(lvl);
+                else if (lvl === 30) boss = new BossWall(lvl);
+                else if (lvl === 35) boss = new BossShield(lvl);
+                else if (lvl === 40) boss = new BossTwins(lvl);
+                else if (lvl === 45) boss = new BossTeleporter(lvl);
+                else boss = new BossCore(lvl);
+                
+                enemies = [];
+            }
+            
+            // Коллизии босса с пулями
+            if (boss) {
+                bullets = bullets.filter(b => {
+                    // Проверяем boss снова, т.к. он мог стать null
+                    if (!boss) return true;
+                    
+                    const dx = b.x - boss.x;
+                    const dy = b.y - boss.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    
+                    if (dist < 60) {
+                        boss.hp -= b.damage;
+                        if (boss.hp <= 0) {
+                            // Сохраняем координаты ДО удаления босса
+                            const bossX = boss.x;
+                            const bossY = boss.y;
+                            boss = null;
+                            // bossSpawnedAtLevel НЕ сбрасываем! Иначе босс появится снова
+                            
+                            // Создаем опыт с сохраненными координатами
+                            for (let i = 0; i < 50; i++) {
+                                const ox = bossX + (Math.random() - 0.5) * 160;
+                                const oy = bossY + (Math.random() - 0.5) * 160;
+                                exps.push(new ExpOrb(ox, oy, player.level));
+                            }
+                        }
+                        return false;
+                    }
+                    return true;
+                });
+            }
+            
+            // Коллизии врагов с пулями (только когда НЕ прокачка)
+            if (gameState !== 'UPGRADE') {
+                enemies = enemies.filter(e => {
+                    for (let i = bullets.length - 1; i >= 0; i--) {
+                        const b = bullets[i];
+                        const dx = b.x - e.x;
+                        const dy = b.y - e.y;
+                        const dist = Math.sqrt(dx * dx + dy * dy);
+                        
+                        if (dist < e.size / 2 + 10) {
+                            e.hp -= b.damage;
+                            
+                            if (b.isLaser) {
+                                b.pierceCount++;
+                                if (b.pierceCount >= 2) {
+                                    bullets.splice(i, 1);
+                                }
+                            } else {
+                                bullets.splice(i, 1);
+                            }
+                            
+                            if (e.hp <= 0) {
+                                exps.push(new ExpOrb(e.x, e.y, player.level));
+                                for (let j = 0; j < 5; j++) {
+                                    particles.push(new Particle(e.x, e.y, e.color));
+                                }
+                                return false;
+                            }
+                            break;
+                        }
+                    }
+                    return true;
+                });
+            }
+            
+            // Урон игроку (только когда НЕ прокачка)
+            if (gameState !== 'UPGRADE') {
+                // От пуль врагов
+                enemyBullets = enemyBullets.filter(b => {
+                    const dx = b.x - player.x;
+                    const dy = b.y - player.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    
+                    if (dist < player.width / 2) {
+                        if (player.shieldActive && Math.random() < 0.35) {
+                            shake = 5;
+                            for (let i = 0; i < 5; i++) {
+                                particles.push(new Particle(b.x, b.y, COLORS.CYAN));
+                            }
+                        } else {
+                            player.hp -= 2;
+                            shake = 15;
+                            for (let i = 0; i < 5; i++) {
+                                particles.push(new Particle(b.x, b.y, COLORS.RED));
+                            }
+                            
+                            if (player.hp <= 0) {
+                                gameState = 'GAMEOVER';
+                                boss = null;
+                                showFullscreenAd(); // Показываем рекламу при смерти
+                            }
+                        }
+                        return false;
+                    }
+                    return true;
+                });
+                
+                // От врагов
+                enemies = enemies.filter(e => {
+                    const dx = e.x - player.x;
+                    const dy = e.y - player.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+                    
+                    if (dist < (e.size + player.width) / 2) {
+                        if (player.shieldActive && Math.random() < 0.35) {
+                            shake = 5;
+                        } else {
+                            player.hp -= 2;
+                            shake = 15;
+                            
+                            if (player.hp <= 0) {
+                                gameState = 'GAMEOVER';
+                                boss = null;
+                                showFullscreenAd(); // Показываем рекламу при смерти
+                            }
+                        }
+                        return false;
+                    }
+                    return true;
+                });
+            }
+            
+            // Сбор опыта
+            exps = exps.filter(e => {
+                const dx = e.x - player.x;
+                const dy = e.y - player.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                
+                if (dist < player.width / 2) {
+                    player.exp += e.value;
+                    
+                    if (player.exp >= player.expToNext) {
+                        player.level++;
+                        player.exp = 0;
+                        player.expToNext = Math.floor(player.expToNext * 1.45) + 10;
+                        upgradeOptions = getUpgrades();
+                        gameState = 'UPGRADE';
+                        showFullscreenAd(); // Показываем рекламу при повышении уровня
+                    }
+                    
+                    return false;
+                }
+                return true;
+            });
+            
+            if (shake > 0) shake--;
+        } catch (error) {
+            console.error('Ошибка в игре:', error);
+            // Показываем ошибку в консоли, но игра продолжает работать
+        }
+        }
+        
+        function getSpawnChance(level) {
+            const base = 3.5; // Увеличен базовый шанс для стабильного спавна
+            if (level >= 25) return base * 2.0;
+            if (level >= 15) return base * 1.6;
+            if (level >= 10) return base * 1.3;
+            return base;
+        }
+        
+        // Рисование игры
+        function draw() {
+            const shakeX = shake > 0 ? (Math.random() - 0.5) * shake * 2 : 0;
+            const shakeY = shake > 0 ? (Math.random() - 0.5) * shake * 2 : 0;
+            
+            ctx.save();
+            ctx.translate(shakeX, shakeY);
+            
+            // Фон
+            ctx.fillStyle = COLORS.BLACK;
+            ctx.fillRect(0, 0, WIDTH, HEIGHT);
+            
+            // Звёзды
+            for (let star of stars) {
+                const brightness = Math.floor(star.brightness);
+                ctx.fillStyle = `rgb(${brightness}, ${brightness}, ${brightness})`;
+                if (star.size === 1) {
+                    ctx.fillRect(star.x, star.y, 1, 1);
+                } else {
+                    ctx.beginPath();
+                    ctx.arc(star.x, star.y, star.size, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+            
+            // Частицы
+            for (let p of particles) p.draw();
+            
+            // Опыт
+            for (let e of exps) e.draw();
+            
+            // Враги
+            for (let e of enemies) e.draw();
+            
+            // Пули врагов
+            for (let b of enemyBullets) b.draw();
+            
+            // Пули игрока
+            for (let b of bullets) b.draw();
+            
+            // Босс
+            if (boss) {
+                boss.draw();
+                boss.drawHpBar();
+            }
+            
+            // Игрок
+            player.draw();
+            
+            // UI
+            const expColor = player.level >= 5 ? COLORS.LIME : COLORS.BLUE;
+            ctx.fillStyle = 'rgba(30, 30, 40, 0.8)';
+            roundRect(ctx, 20, 20, 200, 15, 5);
+            ctx.fill();
+            
+            ctx.fillStyle = expColor;
+            roundRect(ctx, 20, 20, (player.exp / player.expToNext) * 200, 15, 5);
+            ctx.fill();
+            
+            ctx.fillStyle = COLORS.WHITE;
+            ctx.font = 'bold 18px Arial';
+            ctx.textAlign = 'left';
+            ctx.fillText(`LVL ${player.level} | HP ${player.hp}/${player.maxHp}`, 20, 58);
+            
+            // Кнопка паузы
+            if (gameState === 'PLAYING') {
+                ctx.fillStyle = 'rgba(50, 50, 60, 0.8)';
+                roundRect(ctx, pauseButtonRect.x, pauseButtonRect.y, pauseButtonRect.w, pauseButtonRect.h, 10);
+                ctx.fill();
+                
+                ctx.strokeStyle = COLORS.CYAN;
+                ctx.lineWidth = 2;
+                roundRect(ctx, pauseButtonRect.x, pauseButtonRect.y, pauseButtonRect.w, pauseButtonRect.h, 10);
+                ctx.stroke();
+                
+                ctx.fillStyle = COLORS.WHITE;
+                ctx.fillRect(WIDTH - 50, 22, 8, 26);
+                ctx.fillRect(WIDTH - 34, 22, 8, 26);
+            }
+            
+            ctx.restore();
+            
+            // Меню прокачки
+            if (gameState === 'UPGRADE') {
+                ctx.fillStyle = 'rgba(0, 0, 15, 0.86)';
+                ctx.fillRect(0, 0, WIDTH, HEIGHT);
+                
+                const startY = upgradeOptions.length === 3 ? 300 : 180;
+                
+                for (let i = 0; i < upgradeOptions.length; i++) {
+                    const opt = upgradeOptions[i];
+                    const y = startY + i * 150;
+                    const isWeapon = ['shotgun', 'minigun', 'laser'].includes(opt.id);
+                    
+                    ctx.fillStyle = isWeapon ? COLORS.MAGENTA : 'rgba(40, 40, 70, 0.95)';
+                    roundRect(ctx, 50, y, WIDTH - 100, 110, 15);
+                    ctx.fill();
+                    
+                    ctx.strokeStyle = COLORS.CYAN;
+                    ctx.lineWidth = 2;
+                    roundRect(ctx, 50, y, WIDTH - 100, 110, 15);
+                    ctx.stroke();
+                    
+                    ctx.fillStyle = COLORS.GOLD;
+                    ctx.font = 'bold 24px Arial';
+                    ctx.textAlign = 'left';
+                    ctx.fillText(opt.name, 75, y + 40);
+                    
+                    ctx.fillStyle = COLORS.WHITE;
+                    ctx.font = '18px Arial';
+                    ctx.fillText(opt.desc, 75, y + 75);
+                }
+            }
+            
+            // Меню паузы
+            if (gameState === 'PAUSED') {
+                ctx.fillStyle = 'rgba(0, 0, 15, 0.86)';
+                ctx.fillRect(0, 0, WIDTH, HEIGHT);
+                
+                ctx.fillStyle = COLORS.CYAN;
+                ctx.font = 'bold 48px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText('ПАУЗА', WIDTH / 2, HEIGHT / 2 - 100);
+                
+                // Кнопка продолжить
+                continueButtonRect = { x: WIDTH / 2 - 150, y: HEIGHT / 2, w: 300, h: 80 };
+                ctx.fillStyle = 'rgba(40, 40, 70, 0.95)';
+                roundRect(ctx, continueButtonRect.x, continueButtonRect.y, continueButtonRect.w, continueButtonRect.h, 15);
+                ctx.fill();
+                
+                ctx.strokeStyle = COLORS.CYAN;
+                ctx.lineWidth = 2;
+                roundRect(ctx, continueButtonRect.x, continueButtonRect.y, continueButtonRect.w, continueButtonRect.h, 15);
+                ctx.stroke();
+                
+                ctx.fillStyle = COLORS.WHITE;
+                ctx.font = 'bold 24px Arial';
+                ctx.fillText('ПРОДОЛЖИТЬ', WIDTH / 2, HEIGHT / 2 + 50);
+                
+                // Кнопка выход в меню
+                menuButtonRect = { x: WIDTH / 2 - 150, y: HEIGHT / 2 + 100, w: 300, h: 80 };
+                ctx.fillStyle = 'rgba(40, 40, 70, 0.95)';
+                roundRect(ctx, menuButtonRect.x, menuButtonRect.y, menuButtonRect.w, menuButtonRect.h, 15);
+                ctx.fill();
+                
+                ctx.strokeStyle = COLORS.RED;
+                ctx.lineWidth = 2;
+                roundRect(ctx, menuButtonRect.x, menuButtonRect.y, menuButtonRect.w, menuButtonRect.h, 15);
+                ctx.stroke();
+                
+                ctx.fillStyle = COLORS.WHITE;
+                ctx.fillText('ВЫХОД В МЕНЮ', WIDTH / 2, HEIGHT / 2 + 150);
+            }
+            
+            // Меню и Game Over
+            if (gameState === 'MENU' || gameState === 'GAMEOVER') {
+                const msg = gameState === 'MENU' ? 'GALAXY SURVIVOR' : 'GAME OVER';
+                ctx.fillStyle = COLORS.CYAN;
+                ctx.font = 'bold 48px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(msg, WIDTH / 2, HEIGHT / 2);
+                
+                if (gameState === 'MENU') {
+                    ctx.fillStyle = COLORS.WHITE;
+                    ctx.font = '20px Arial';
+                    ctx.fillText('Кликните для старта', WIDTH / 2, HEIGHT / 2 + 50);
+                }
+            }
+        }
+        
+        // Игровой цикл
+        function gameLoop(currentTime) {
+            const dt = (currentTime - lastTime) / 1000;
+            lastTime = currentTime;
+            
+            update(dt, currentTime);
+            draw();
+            
+            requestAnimationFrame(gameLoop);
+        }
+        
+        // Обработка мыши
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = WIDTH / rect.width;
+            const scaleY = HEIGHT / rect.height;
+            mouseX = (e.clientX - rect.left) * scaleX;
+            mouseY = (e.clientY - rect.top) * scaleY;
+        });
+        
+        canvas.addEventListener('mousedown', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            
+            // Проверяем, не нажали ли на кнопку паузы
+            if (gameState === 'PLAYING') {
+                if (x >= pauseButtonRect.x && x <= pauseButtonRect.x + pauseButtonRect.w &&
+                    y >= pauseButtonRect.y && y <= pauseButtonRect.y + pauseButtonRect.h) {
+                    // Не двигаем игрока при клике на паузу
+                    return;
+                }
+            }
+            
+            // Не двигаем игрока при клике на меню прокачки
+            if (gameState === 'UPGRADE') {
+                return;
+            }
+            
+            // Не двигаем игрока при клике на меню паузы
+            if (gameState === 'PAUSED') {
+                return;
+            }
+            
+            isMouseDown = true;
+            canvas.classList.add('mouse-down');
+        });
+        
+        canvas.addEventListener('mouseup', (e) => {
+            isMouseDown = false;
+            canvas.classList.remove('mouse-down');
+        });
+        
+        canvas.addEventListener('mouseleave', (e) => {
+            isMouseDown = false;
+            canvas.classList.remove('mouse-down');
+        });
+        
+        canvas.addEventListener('click', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = WIDTH / rect.width;
+            const scaleY = HEIGHT / rect.height;
+            const x = (e.clientX - rect.left) * scaleX;
+            const y = (e.clientY - rect.top) * scaleY;
+            
+            if (gameState === 'PLAYING') {
+                // Кнопка паузы
+                if (x >= pauseButtonRect.x && x <= pauseButtonRect.x + pauseButtonRect.w &&
+                    y >= pauseButtonRect.y && y <= pauseButtonRect.y + pauseButtonRect.h) {
+                    gameState = 'PAUSED';
+                    return;
+                }
+            }
+            
+            if (gameState === 'PAUSED') {
+                // Продолжить
+                if (x >= continueButtonRect.x && x <= continueButtonRect.x + continueButtonRect.w &&
+                    y >= continueButtonRect.y && y <= continueButtonRect.y + continueButtonRect.h) {
+                    gameState = 'PLAYING';
+                    return;
+                }
+                
+                // Выход в меню
+                if (x >= menuButtonRect.x && x <= menuButtonRect.x + menuButtonRect.w &&
+                    y >= menuButtonRect.y && y <= menuButtonRect.y + menuButtonRect.h) {
+                    gameState = 'MENU';
+                    return;
+                }
+            }
+            
+            if (gameState === 'UPGRADE') {
+                const startY = upgradeOptions.length === 3 ? 300 : 180;
+                
+                for (let i = 0; i < upgradeOptions.length; i++) {
+                    const rectY = startY + i * 150;
+                    if (x >= 50 && x <= WIDTH - 50 && y >= rectY && y <= rectY + 110) {
+                        upgradeOptions[i].action();
+                        gameState = 'PLAYING';
+                        return;
+                    }
+                }
+            }
+            
+            if (gameState === 'MENU' || gameState === 'GAMEOVER') {
+                resetGame();
+                gameState = 'PLAYING';
+            }
+        });
+        
+        // Автопауза при переключении окна
+        window.addEventListener('blur', () => {
+            if (gameState === 'PLAYING') {
+                gameState = 'PAUSED';
+            }
+        });
+        
+        // Поддержка сенсорного управления
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = WIDTH / rect.width;
+            const scaleY = HEIGHT / rect.height;
+            const touch = e.touches[0];
+            const x = (touch.clientX - rect.left) * scaleX;
+            const y = (touch.clientY - rect.top) * scaleY;
+            
+            mouseX = x;
+            mouseY = y;
+            
+            // Обработка как клик
+            if (gameState === 'PLAYING') {
+                if (x >= pauseButtonRect.x && x <= pauseButtonRect.x + pauseButtonRect.w &&
+                    y >= pauseButtonRect.y && y <= pauseButtonRect.y + pauseButtonRect.h) {
+                    return;
+                }
+            }
+            
+            if (gameState !== 'UPGRADE' && gameState !== 'PAUSED') {
+                isMouseDown = true;
+                canvas.classList.add('mouse-down');
+            }
+        });
+        
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = WIDTH / rect.width;
+            const scaleY = HEIGHT / rect.height;
+            const touch = e.touches[0];
+            mouseX = (touch.clientX - rect.left) * scaleX;
+            mouseY = (touch.clientY - rect.top) * scaleY;
+        });
+        
+        canvas.addEventListener('touchend', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = WIDTH / rect.width;
+            const scaleY = HEIGHT / rect.height;
+            
+            // Если был один тап, обрабатываем как клик
+            if (e.changedTouches.length === 1) {
+                const touch = e.changedTouches[0];
+                const x = (touch.clientX - rect.left) * scaleX;
+                const y = (touch.clientY - rect.top) * scaleY;
+                
+                // Обработка кликов по меню
+                if (gameState === 'PLAYING') {
+                    if (x >= pauseButtonRect.x && x <= pauseButtonRect.x + pauseButtonRect.w &&
+                        y >= pauseButtonRect.y && y <= pauseButtonRect.y + pauseButtonRect.h) {
+                        gameState = 'PAUSED';
+                    }
+                } else if (gameState === 'PAUSED') {
+                    if (continueButtonRect && x >= continueButtonRect.x && x <= continueButtonRect.x + continueButtonRect.w &&
+                        y >= continueButtonRect.y && y <= continueButtonRect.y + continueButtonRect.h) {
+                        gameState = 'PLAYING';
+                    } else if (menuButtonRect && x >= menuButtonRect.x && x <= menuButtonRect.x + menuButtonRect.w &&
+                        y >= menuButtonRect.y && y <= menuButtonRect.y + menuButtonRect.h) {
+                        gameState = 'MENU';
+                    }
+                } else if (gameState === 'UPGRADE') {
+                    const startY = upgradeOptions.length === 3 ? 300 : 180;
+                    for (let i = 0; i < upgradeOptions.length; i++) {
+                        const rectY = startY + i * 150;
+                        if (x >= 50 && x <= WIDTH - 50 && y >= rectY && y <= rectY + 110) {
+                            upgradeOptions[i].action();
+                            gameState = 'PLAYING';
+                            break;
+                        }
+                    }
+                } else if (gameState === 'MENU' || gameState === 'GAMEOVER') {
+                    resetGame();
+                    gameState = 'PLAYING';
+                }
+            }
+            
+            isMouseDown = false;
+            canvas.classList.remove('mouse-down');
+        });
+        
+        // Инициализация
+        generateStars();
+        resetGame();
+        gameState = 'MENU';
+        requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
